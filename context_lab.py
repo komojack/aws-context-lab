@@ -124,16 +124,18 @@ def run_agent(args):
             interventions=[ReadOnlyContextScope(settings.context_id, selected)], hooks=[trace], callback_handler=None)
         try:
             start = time.perf_counter()
-            for attempt in range(4):
+            continuation = ('请从上次中断处继续完成最终回答。请直接给出结论和关键依据，'
+                            '不要重复已经输出的内容。')
+            for attempt in range(9):
                 try:
                     # After a max-token stop Strands keeps the partial assistant
-                    # message in history; calling agent() with no new prompt resumes it.
-                    result = agent(text if attempt == 0 else None)
+                    # message in history; agent() resumes from that history.
+                    result = agent(text if attempt == 0 else None if attempt == 1 else continuation)
                     break
                 except MaxTokensReachedException:
-                    if attempt == 3:
+                    if attempt == 8:
                         raise
-                    print('模型达到单次输出上限，正在同一会话中继续未完成的回答……')
+                    print(f'模型达到单次输出上限，正在同一会话中继续未完成的回答（第 {attempt + 1} 次续写）……', flush=True)
             summary = save_strands_result(folder, agent, result, time.perf_counter() - start, config)
             print(summary['answer'])
             print('原始 MCP 响应、回答与消息：', folder)

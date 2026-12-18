@@ -1,0 +1,4 @@
+# Python 3.11+; versions checked against public PyPI metadata on 2026-12-16.
+strands-harness==0.8.0
+strands-agents==1.70.0
+mcp-proxy-for-aws==2.0.1

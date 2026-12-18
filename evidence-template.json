@@ -1,0 +1,16 @@
+{
+  "question_id": "q4",
+  "answer": "",
+  "order_id": "",
+  "paid_amount": "",
+  "status": "",
+  "cancellation_eligible": null,
+  "source_artifacts": [],
+  "citations": [
+    {"kind": "support_chat", "source": "", "locator": "", "excerpt": ""},
+    {"kind": "transaction", "source": "", "locator": "", "excerpt": ""},
+    {"kind": "policy", "source": "store_policy.md", "locator": "", "excerpt": ""}
+  ],
+  "reviewer": "",
+  "review_notes": ""
+}

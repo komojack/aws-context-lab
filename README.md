@@ -1,5 +1,7 @@
 # AWS Context 订单与政策联合查询项目
 
+项目仓库：https://github.com/komojack/aws-context-lab.git
+
 本项目由同实验的 CloudFormation 模板预置到 `/workshop/aws-context-lab`。先按操作手册在控制台 Quick create 创建官方样例，再设置真实 Agent Context ID。
 
 ```bash

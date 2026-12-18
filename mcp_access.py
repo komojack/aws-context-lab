@@ -70,6 +70,8 @@ def make_arguments(tool, context_id: str, *, question=None, node_id=None, direct
             arguments[key] = context_id
         elif question is not None and field in {'query', 'question', 'querytext', 'inputtext'}:
             arguments[key] = question
+        elif question is not None and field == 'messages':
+            arguments[key] = [{'role': 'USER', 'content': question}]
         elif node_id is not None and field in {'nodeid', 'startnodeid', 'startingnodeid'}:
             arguments[key] = node_id
         elif node_id is not None and field in {'nodeids', 'startnodeids', 'startingnodeids'}:
@@ -78,6 +80,15 @@ def make_arguments(tool, context_id: str, *, question=None, node_id=None, direct
             arguments[key] = direction
         elif node_id is not None and field in {'depth', 'maxdepth', 'hops'}:
             arguments[key] = depth
+        elif node_id is not None and field == 'traversalstrategy' and isinstance(prop, dict):
+            children = {}
+            for child_key in prop.get('properties', {}):
+                child_field = normalized(child_key)
+                if child_field == 'direction':
+                    children[child_key] = direction
+                elif child_field in {'maxdepth', 'depth', 'hops'}:
+                    children[child_key] = depth
+            arguments[key] = children
     # Region is a compatibility parameter that the current service ignores.
     missing = [key for key in schema.get('required', []) if key not in arguments]
     if missing:

@@ -34,7 +34,7 @@ def main():
         finally:
             agent.shutdown()
     else:
-        print('完成本地检查；尚未调用 AWS。云端彩排时执行 --live。')
+        print('Local checks complete; no model call was made. Run with --live for the live model test.')
 
 if __name__ == '__main__':
     main()

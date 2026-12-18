@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 from common.runtime import ModelSettings, Trace, dump, save_strands_result
 from strands_harness import create_harness
+from strands.types.exceptions import MaxTokensReachedException
 from mcp_access import (ContextSettings, ReadOnlyContextScope, READ_OPERATIONS, LOW_LEVEL_OPERATIONS,
     connect, decode_result, list_all_tools, make_arguments, managed_tool, operation, proxy_executable)
 
@@ -123,7 +124,16 @@ def run_agent(args):
             interventions=[ReadOnlyContextScope(settings.context_id, selected)], hooks=[trace], callback_handler=None)
         try:
             start = time.perf_counter()
-            result = agent(text)
+            for attempt in range(4):
+                try:
+                    # After a max-token stop Strands keeps the partial assistant
+                    # message in history; calling agent() with no new prompt resumes it.
+                    result = agent(text if attempt == 0 else None)
+                    break
+                except MaxTokensReachedException:
+                    if attempt == 3:
+                        raise
+                    print('模型达到单次输出上限，正在同一会话中继续未完成的回答……')
             summary = save_strands_result(folder, agent, result, time.perf_counter() - start, config)
             print(summary['answer'])
             print('原始 MCP 响应、回答与消息：', folder)

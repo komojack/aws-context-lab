@@ -126,16 +126,25 @@ def run_agent(args):
             start = time.perf_counter()
             continuation = ('请从上次中断处继续完成最终回答。请直接给出结论和关键依据，'
                             '不要重复已经输出的内容。')
-            for attempt in range(9):
+            max_attempts = 12
+            for attempt in range(max_attempts):
                 try:
                     # After a max-token stop Strands keeps the partial assistant
                     # message in history; agent() resumes from that history.
                     result = agent(text if attempt == 0 else None if attempt == 1 else continuation)
-                    break
                 except MaxTokensReachedException:
-                    if attempt == 8:
+                    if attempt + 1 == max_attempts:
                         raise
                     print(f'模型达到单次输出上限，正在同一会话中继续未完成的回答（第 {attempt + 1} 次续写）……', flush=True)
+                    continue
+                # A truncated toolUse is replaced by this sentence and returned as a
+                # normal end_turn result (no exception), so detect that answer too.
+                if 'tool use was incomplete due to maximum token limits being reached.' in str(result):
+                    if attempt + 1 == max_attempts:
+                        raise RuntimeError('模型连续达到单次输出上限，仍未得到可用的最终回答。请保留 tools.jsonl 后重试。')
+                    print(f'模型的一次工具调用因单次输出上限被截断，正在同一会话中继续未完成的回答（第 {attempt + 1} 次续写）……', flush=True)
+                    continue
+                break
             summary = save_strands_result(folder, agent, result, time.perf_counter() - start, config)
             print(summary['answer'])
             print('原始 MCP 响应、回答与消息：', folder)

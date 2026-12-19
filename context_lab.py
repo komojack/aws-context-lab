@@ -20,7 +20,8 @@ from strands_harness import create_harness
 from strands.types.exceptions import MaxTokensReachedException
 from strands.hooks import BeforeModelCallEvent
 from mcp_access import (ContextSettings, ReadOnlyContextScope, READ_OPERATIONS, LOW_LEVEL_OPERATIONS,
-    connect, decode_result, list_all_tools, make_arguments, managed_tool, operation, proxy_executable)
+    connect, decode_result, enrich_retrieve_knowledge_base_schema, list_all_tools, make_arguments,
+    managed_tool, operation, proxy_executable)
 
 def safe_name(value):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', value):
@@ -124,6 +125,7 @@ def run_agent(args):
     config_path.write_text(dump(config), encoding='utf-8')
     with connect(settings, trace) as client:
         tools, pages = list_all_tools(client)
+        enrich_retrieve_knowledge_base_schema(tools)
         save_discovery(parent, tools, pages)
         if args.path == 'managed':
             selected = [managed_tool(tools)]
@@ -142,6 +144,8 @@ def run_agent(args):
 工具返回错误或缺少证据时明确说明尚未查证，不补造原文、SQL、订单号或状态。
 最终答复按事实、规则、结论和来源组织；保留工具返回的 citations / retrievedContext / 来源编号。
 {'使用托管检索工具完成问题，并保留其来源信息。' if args.path == 'managed' else '你自己编排实体发现、SQL 和知识库段落检索；先发现字段与连接，再执行查询，最后应用政策。'}'''
+        if args.path == 'lowlevel':
+            instructions += '\n调用 context___RetrieveKnowledgeBase 时必须提供 knowledgeBaseId 与 retrievalQuery（例如 {"text": "..."}），不得发送空参数；先从工具结果确认当前知识库 ID。'
         agent = create_harness(model=model_settings.strands_model(), tools=selected,
             instructions=instructions, builtin_tools=[], memory=False,
             session={'id': session, 'dir': str(parent / 'sessions')},
@@ -151,21 +155,47 @@ def run_agent(args):
             continuation = ('请从上次中断处继续完成最终回答。请直接给出结论和关键依据，'
                             '不要重复已经输出的内容。')
             max_attempts = 12
+            max_stalled_attempts = 2
+            stalled_attempts = 0
+
+            def success_count():
+                return sum(
+                    1 for message in agent.messages for block in message.get('content', [])
+                    if isinstance(block, dict) and (block.get('toolResult') or {}).get('status') == 'success'
+                )
+
+            previous_successes = success_count()
             for attempt in range(max_attempts):
                 try:
                     # After a max-token stop Strands keeps the partial assistant
                     # message in history; agent() resumes from that history.
                     result = agent(text if attempt == 0 else None if attempt == 1 else continuation)
                 except MaxTokensReachedException:
+                    current_successes = success_count()
+                    stalled_attempts = stalled_attempts + 1 if current_successes == previous_successes else 0
+                    previous_successes = current_successes
                     if attempt + 1 == max_attempts:
                         raise
+                    if stalled_attempts >= max_stalled_attempts:
+                        raise RuntimeError(
+                            f'连续 {max_stalled_attempts} 次续写没有新增成功的工具结果，已停止自动续写。'
+                            '请检查 tools.jsonl 中的重复错误和 tool-schemas.json 中的调用参数，并换用新的 --session。'
+                        ) from None
                     print(f'模型达到单次输出上限，正在同一会话中继续未完成的回答（第 {attempt + 1} 次续写）……', flush=True)
                     continue
                 # A truncated toolUse is replaced by this sentence and returned as a
                 # normal end_turn result (no exception), so detect that answer too.
                 if 'tool use was incomplete due to maximum token limits being reached.' in str(result):
+                    current_successes = success_count()
+                    stalled_attempts = stalled_attempts + 1 if current_successes == previous_successes else 0
+                    previous_successes = current_successes
                     if attempt + 1 == max_attempts:
                         raise RuntimeError('模型连续达到单次输出上限，仍未得到可用的最终回答。请保留 tools.jsonl 后重试。')
+                    if stalled_attempts >= max_stalled_attempts:
+                        raise RuntimeError(
+                            f'连续 {max_stalled_attempts} 次续写没有新增成功的工具结果，已停止自动续写。'
+                            '请检查 tools.jsonl 中的重复错误和 tool-schemas.json 中的调用参数，并换用新的 --session。'
+                        )
                     print(f'模型的一次工具调用因单次输出上限被截断，正在同一会话中继续未完成的回答（第 {attempt + 1} 次续写）……', flush=True)
                     continue
                 break

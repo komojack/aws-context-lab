@@ -33,6 +33,39 @@ def schema_of(tool) -> dict:
     schema = tool.tool_spec['inputSchema']
     return schema.get('json', schema)
 
+def enrich_retrieve_knowledge_base_schema(tools) -> bool:
+    """Complete the gateway's open RetrieveKnowledgeBase schema.
+
+    AWS Context currently advertises this tool with properties={} and
+    additionalProperties=true. Tool-calling models then tend to send an empty
+    object and receive a ValidationException. Fill the two common required
+    fields while keeping the other Bedrock Agent Runtime Retrieve API fields
+    open. Returns True when the schema was changed.
+    """
+    for tool in tools:
+        if operation(tool.tool_name) != 'RetrieveKnowledgeBase':
+            continue
+        schema = schema_of(tool)
+        if schema.get('properties'):
+            return False
+        schema['properties'] = {
+            'knowledgeBaseId': {
+                'type': 'string', 'minLength': 1,
+                'description': 'Required. Knowledge base ID (10 letters or digits) or ARN.',
+            },
+            'retrievalQuery': {
+                'type': 'object',
+                'properties': {'text': {'type': 'string', 'minLength': 1,
+                                         'description': 'Question or keywords used to retrieve passages.'}},
+                'required': ['text'],
+                'description': 'Required. For example {"text": "Ivan exchange"}.',
+            },
+        }
+        schema['required'] = ['knowledgeBaseId', 'retrievalQuery']
+        schema['additionalProperties'] = True
+        return True
+    return False
+
 def list_all_tools(client) -> tuple[list, list]:
     tools, pages, seen_tokens = [], [], set()
     token = None
@@ -173,6 +206,12 @@ class ReadOnlyContextScope(InterventionHandler):
             return Proceed()
         if name not in self.schemas or operation(name) not in READ_OPERATIONS:
             return Deny(reason='本实验只调用所选 Context 的只读查询工具。')
+        if operation(name) == 'RetrieveKnowledgeBase':
+            arguments = event.tool_use.get('input') or {}
+            query = arguments.get('retrievalQuery') if isinstance(arguments, dict) else None
+            if not (isinstance(arguments, dict) and str(arguments.get('knowledgeBaseId', '')).strip()
+                    and isinstance(query, dict) and str(query.get('text', '')).strip()):
+                return Deny(reason='调用 RetrieveKnowledgeBase 必须传 knowledgeBaseId 和 retrievalQuery.text；请按 inputSchema 补齐参数，不要空参数重试。')
         for key, value in event.tool_use.get('input', {}).items():
             if normalized(key) in {'agentcontextid', 'agentcontextidentifier', 'contextid'} and value != self.context_id:
                 return Deny(reason='Agent Context ID 与当前实验配置不符。')

@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT.parent))
 from common.runtime import ModelSettings, Trace, dump, save_strands_result
 from strands_harness import create_harness
 from strands.types.exceptions import MaxTokensReachedException
+from strands.hooks import BeforeModelCallEvent
 from mcp_access import (ContextSettings, ReadOnlyContextScope, READ_OPERATIONS, LOW_LEVEL_OPERATIONS,
     connect, decode_result, list_all_tools, make_arguments, managed_tool, operation, proxy_executable)
 
@@ -39,6 +40,29 @@ def question(args):
             raise ValueError('q5 需要 --order-id；不要在题面添加已查询到的状态。')
         return pending_question(args.order_id)
     return json.loads((ROOT / 'questions.json').read_text(encoding='utf-8'))[args.question_id]
+
+class DropReplayedKimiReasoning:
+    """Do not replay prior-turn reasoningContent to Kimi through Converse.
+
+    The Kimi K3.1 model card warns about the Converse multi-turn limitation
+    when reasoning blocks from earlier turns are included, and recommends
+    removing them for Converse requests.
+    """
+
+    def register_hooks(self, registry):
+        registry.add_callback(BeforeModelCallEvent, self.drop_previous_reasoning)
+
+    @staticmethod
+    def drop_previous_reasoning(event):
+        model = getattr(event.agent, 'model', None)
+        config = getattr(model, 'config', {}) or {}
+        model_id = str(config.get('model_id', '')).lower()
+        if 'moonshot' not in model_id and 'kimi' not in model_id:
+            return
+        for message in event.agent.messages:
+            content = message.get('content', [])
+            if any('reasoningContent' in block for block in content):
+                message['content'] = [block for block in content if 'reasoningContent' not in block]
 
 def save_discovery(folder, tools, pages):
     folder.mkdir(parents=True, exist_ok=True)
@@ -121,7 +145,7 @@ def run_agent(args):
         agent = create_harness(model=model_settings.strands_model(), tools=selected,
             instructions=instructions, builtin_tools=[], memory=False,
             session={'id': session, 'dir': str(parent / 'sessions')},
-            interventions=[ReadOnlyContextScope(settings.context_id, selected)], hooks=[trace], callback_handler=None)
+            interventions=[ReadOnlyContextScope(settings.context_id, selected)], hooks=[trace, DropReplayedKimiReasoning()], callback_handler=None)
         try:
             start = time.perf_counter()
             continuation = ('请从上次中断处继续完成最终回答。请直接给出结论和关键依据，'

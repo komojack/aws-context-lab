@@ -91,9 +91,11 @@ def context_candidates(response):
     for item in response.get('retrievedContext') or []:
         if not isinstance(item, dict):
             continue
-        identity = next((str(item[k]) for k in ('documentId', 'nodeId', 'edgeId') if item.get(k)), '')
+        identity_key = next((k for k in ('documentId', 'nodeId', 'edgeId') if item.get(k)), '')
+        identity = str(item[identity_key]) if identity_key else ''
         if not identity:
             continue
+        source_type = 'document' if identity_key == 'documentId' else 'entity'
         texts = []
         if isinstance(item.get('summary'), str):
             texts.append(item['summary'])
@@ -107,7 +109,8 @@ def context_candidates(response):
             key = tuple(re.sub(r'\s+', '', text).lower())
             if text and key not in seen:
                 seen.add(key)
-                out.append({'text': text, 'source': identity, 'locator': identity, 'fallback': False})
+                out.append({'text': text, 'source': identity, 'locator': identity, 'fallback': False,
+                            'source_type': source_type})
     return out
 
 
@@ -250,22 +253,34 @@ def build(run, question_id, folder, force=False, order_id=None, paid_amount=None
         citations.append({'kind': kind, **citation(text_candidate)})
         used.append(text_candidate)
 
-    # policy: contains the actual pending/cancel wording; documents are preferred over the answer
-    pol = shortest_pick(cands, lambda t: 'pending' in t.lower() and ('cancel' in t.lower() or '取消' in t))
+    # policy: prefer a document passage (not a tabular query result) that contains the wording.
+    def is_policy_text(text):
+        lowered = text.lower()
+        return 'pending' in lowered and ('cancel' in lowered or '取消' in lowered)
+
+    policy_docs = [c for c in cands if c.get('source_type') == 'document' and is_policy_text(c['text'])]
+    pol = shortest_pick(policy_docs, lambda t: True) if policy_docs else []
     if not pol:
-        pol = shortest_pick([c for c in all_cands if c['fallback']], lambda t: 'pending' in t.lower() and ('cancel' in t.lower() or '取消' in t))
+        pol = shortest_pick(cands, is_policy_text)
+    if not pol:
+        pol = shortest_pick([c for c in all_cands if c['fallback']], is_policy_text)
     if not pol:
         raise ValueError('在 retrievedContext 中找不到同时含 pending 与 cancel/取消 的政策原文。')
     add('policy', pol[0])
 
     # transaction: prefer an orders row showing order id + current status, and a payments row with amount.
-    tx = shortest_pick(cands, lambda t: order_id in t and status in t.lower())
+    # Prefer a table query result over prose that happens to mention the order.
+    tx = shortest_pick([c for c in cands if c.get('source_type') != 'document'],
+                       lambda t: order_id in t and status in t.lower())
+    if not tx:
+        tx = shortest_pick(cands, lambda t: order_id in t and status in t.lower())
     if not tx:
         tx = shortest_pick(all_cands, lambda t: order_id in t and status in t.lower())
     if not tx:
         raise ValueError('找不到同时含订单号与状态 ' + status + ' 的原始交易记录。')
     add('transaction', tx[0])
-    if amount_text:
+    # The chosen transaction excerpt may already include the payment amount (joined query result).
+    if amount_text and amount_text not in tx[0]['text'].replace(',', ''):
         amount_hits = shortest_pick([c for c in cands if c['text'] != tx[0]['text']], lambda t: amount_text in t.replace(',', ''))
         if not amount_hits:
             amount_hits = shortest_pick([c for c in all_cands if c['text'] != tx[0]['text']], lambda t: amount_text in t.replace(',', ''))
@@ -273,7 +288,10 @@ def build(run, question_id, folder, force=False, order_id=None, paid_amount=None
             add('transaction', amount_hits[0])
 
     if question_id == 'q4':
-        support = shortest_pick(cands, lambda t: order_id in t and 'ivan' in t.lower() and ('exchange' in t.lower() or '换货' in t))
+        support = shortest_pick([c for c in cands if c.get('source_type') == 'document'],
+                                lambda t: order_id in t and 'ivan' in t.lower() and ('exchange' in t.lower() or '换货' in t))
+        if not support:
+            support = shortest_pick(cands, lambda t: order_id in t and 'ivan' in t.lower() and ('exchange' in t.lower() or '换货' in t))
         if not support:
             support = shortest_pick(all_cands, lambda t: order_id in t and 'ivan' in t.lower() and ('exchange' in t.lower() or '换货' in t))
         if not support:
